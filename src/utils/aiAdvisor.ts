@@ -7,6 +7,7 @@ import type {
   VerticalJumpMetrics,
   GaitKeyframeCapture,
 } from '../types/runner';
+import { hasAssessmentSamples } from './assessmentReadiness';
 
 /**
  * Real-Time AI Biomechanical Clinical Advisor
@@ -149,6 +150,11 @@ export function generateEvaluationReport(
   jumpMetricsHistory: VerticalJumpMetrics[] = [],
   keyframes: GaitKeyframeCapture[] = []
 ): EvaluationSummary {
+  frameHistory = frameHistory.filter((frame) => Number.isFinite(frame.timestamp));
+  jumpMetricsHistory = jumpMetricsHistory.filter((jump) => Number.isFinite(jump.jumpHeightCm) && jump.jumpHeightCm > 5);
+  if (!hasAssessmentSamples(testType, frameHistory, jumpMetricsHistory)) {
+    throw new Error('No assessment samples available. Record a new test before generating a report.');
+  }
   // Filter alerts by camera plane to eliminate monocular perspective distortion
   const viewPlane = profile.cameraView || 'sagittal';
   const filteredAlerts = allAlerts.filter((a) => {
@@ -201,44 +207,6 @@ export function generateEvaluationReport(
         takeoffVelocityMs: bestJump.takeoffVelocityMs,
         reactiveStrengthIndex: bestJump.reactiveStrengthIndex,
         totalJumpsRecorded: validJumps.length || 1,
-      },
-      alertsDetected: allAlerts,
-      prescribedDrills: getRecommendedDrills(),
-      snapshotDataUrl,
-    };
-  }
-
-  // Fallback defaults if no frames
-  if (frameHistory.length === 0) {
-    return {
-      profile,
-      testType: 'runner_form',
-      durationSeconds: 60,
-      overallFormScore: 88,
-      avgCadenceSpm: 172,
-      avgVerticalOscillationCm: 7.6,
-      avgPowerWatts: Math.round(profile.weightKg * 3.8),
-      avgPowerWattsPerKg: 3.8,
-      avgGroundContactTimeMs: 228,
-      avgStrideLengthM: 1.25,
-      avgRunningEconomyRatio: 6.1,
-      avgLegStiffnessKnM: 19.2,
-      avgGroundReactionForceBw: 2.4,
-      avgTrunkLeanDeg: 7.2,
-      bilateralSymmetryPct: 92,
-      leftKneeAvgFlexion: 138,
-      rightKneeAvgFlexion: 142,
-      kneeAsymmetryDelta: 4,
-      leftHipAvgFlexion: 42,
-      rightHipAvgFlexion: 44,
-      predominantStrike: 'midfoot',
-      avgFootStrikeAngleDeg: 3.8,
-      avgShinAngleDeg: 6.8,
-      clinicalDptNotes: {
-        shinAngleVerdict: 'Optimal near-vertical tibia at touchdown (6.8° from vertical). Minimal braking force vector.',
-        cadencePrescription: 'Baseline: 172 SPM. Prescribed DPT Target: 182 SPM (+6% progressive cadence shift).',
-        tissueLoadRecommendation: 'Midfoot strike distributes impact evenly between ankle plantarflexors and knee extensor complex.',
-        fiveTwentyRuleNotice: 'Dr. JP Gloria 5-20 Load Rule: Discomfort during runs should remain ≤3/10 and settle back to baseline within 24 hours without joint swelling.',
       },
       alertsDetected: allAlerts,
       prescribedDrills: getRecommendedDrills(),

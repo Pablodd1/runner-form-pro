@@ -21,6 +21,7 @@ import { SummaryReportModal } from './components/SummaryReportModal';
 import { AudioBiofeedbackBar } from './components/AudioBiofeedbackBar';
 import { SessionHistoryModal } from './components/SessionHistoryModal';
 import { evaluateRealTimeAlerts, generateEvaluationReport } from './utils/aiAdvisor';
+import { hasAssessmentSamples } from './utils/assessmentReadiness';
 import { Activity, SlidersHorizontal, Zap, Footprints, History } from 'lucide-react';
 
 const DEFAULT_PROFILE: PatientProfile = {
@@ -49,6 +50,8 @@ export const App: React.FC = () => {
   const [latestJumpMetrics, setLatestJumpMetrics] = useState<VerticalJumpMetrics | null>(null);
   const [alerts, setAlerts] = useState<DiscrepancyAlert[]>([]);
   const [isEvaluationActive, setIsEvaluationActive] = useState<boolean>(false);
+  const [evaluationError, setEvaluationError] = useState<string | null>(null);
+  const [timerResetKey, setTimerResetKey] = useState(0);
 
   // History buffer for 1-minute test
   const frameHistoryRef = useRef<BiomechanicsFrameMetrics[]>([]);
@@ -104,6 +107,7 @@ export const App: React.FC = () => {
 
   // Evaluation lifecycle handlers
   const handleStartEvaluation = () => {
+    setEvaluationError(null);
     frameHistoryRef.current = [];
     jumpHistoryRef.current = [];
     allAlertsRef.current = [];
@@ -118,7 +122,12 @@ export const App: React.FC = () => {
 
   const handleCompleteEvaluation = () => {
     setIsEvaluationActive(false);
-    // Generate final medical evaluation summary
+    if (!hasAssessmentSamples(currentTestType, frameHistoryRef.current, jumpHistoryRef.current)) {
+      setEvaluationError('No assessment samples were captured. Check the camera and repeat the test. No report was generated.');
+      setTimerResetKey((key) => key + 1);
+      return;
+    }
+    // Generate final evaluation summary
     const finalReport = generateEvaluationReport(
       profile,
       frameHistoryRef.current,
@@ -141,6 +150,8 @@ export const App: React.FC = () => {
   };
 
   const handleResetToNewTest = () => {
+    setEvaluationError(null);
+    setCurrentMetrics(null);
     setIsEvaluationActive(false);
     frameHistoryRef.current = [];
     jumpHistoryRef.current = [];
@@ -242,7 +253,11 @@ export const App: React.FC = () => {
             </div>
 
             {/* Evaluation Controller Timer */}
+            {evaluationError && (
+              <p role="alert" className="rounded-xl border border-amber-500/40 p-3 text-sm text-amber-200">{evaluationError}</p>
+            )}
             <EvaluationCountdown
+              key={timerResetKey}
               isActive={isEvaluationActive}
               onStart={handleStartEvaluation}
               onPause={handlePauseEvaluation}
@@ -309,26 +324,13 @@ export const App: React.FC = () => {
                 {/* Right: Bilateral Symmetry Radar & AI Discrepancies (4 cols) */}
                 <div className="lg:col-span-4 flex flex-col gap-5">
                   <div className="h-[290px]">
-                    <SymmetryRadar
-                      angles={
-                        currentMetrics?.angles || {
-                          leftKnee: 140,
-                          rightKnee: 142,
-                          leftHip: 40,
-                          rightHip: 42,
-                          leftAnkle: 92,
-                          rightAnkle: 94,
-                          trunkLean: 7.2,
-                          pelvicTilt: 2.1,
-                          leftArmSwing: 88,
-                          rightArmSwing: 90,
-                          leftKneeValgus: 1.2,
-                          rightKneeValgus: 1.5,
-                          leftShinAngle: 6.5,
-                          rightShinAngle: 6.8,
-                        }
-                      }
-                    />
+                    {currentMetrics ? (
+                      <SymmetryRadar angles={currentMetrics.angles} />
+                    ) : (
+                      <div className="h-full rounded-xl border border-slate-800 p-4 text-sm text-slate-400">
+                        No joint measurements available yet.
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex-1 min-h-[300px]">
@@ -365,10 +367,10 @@ export const App: React.FC = () => {
       <footer className="border-t border-slate-900 bg-slate-950 py-4 px-6 text-center text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2 max-w-7xl w-full mx-auto">
         <div className="flex items-center gap-2">
           <Activity className="w-4 h-4 text-cyan-500" />
-          <span>RunnerForm PRO • Medical-Grade 3D Runner Kinematics & Explosive Power Engine</span>
+          <span>RunnerForm PRO • Camera-based movement estimates</span>
         </div>
         <div>
-          <span>ISO 13485 Biomechanical Standards • 33-Joint BlazePose ML Inference • 60 FPS</span>
+          <span>33-joint pose estimation • Measurement accuracy depends on capture conditions</span>
         </div>
       </footer>
     </div>
