@@ -21,6 +21,7 @@ import { JumpBiomechanicsTracker } from '../utils/jumpBiomechanics';
 import { RunningGaitKinematicsTracker } from '../utils/runningKinematicsTracker';
 import { GaitPhaseDetector } from '../utils/gaitPhaseDetector';
 import { PatientPositioningGuide } from './PatientPositioningGuide';
+import { canEmitAssessment, snapshotAssessmentSource, type CaptureSource, type SubmittedSource } from '../utils/assessmentSource';
 import {
   Camera,
   Video,
@@ -80,6 +81,15 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
 
   // Source modes: 'camera' | 'upload' | 'demo'
   const [sourceMode, setSourceMode] = useState<'camera' | 'upload' | 'demo'>('camera');
+  // Built-in sample and synthetic sources are previews, not patient measurements.
+  const [previewOnly, setPreviewOnly] = useState(false);
+  const captureSourceRef = useRef<CaptureSource>({ mode: 'camera', preview: false, revision: 0 });
+  const submittedSourceRef = useRef<SubmittedSource | null>(null);
+  const selectCaptureSource = (mode: 'camera' | 'upload' | 'demo', preview: boolean) => {
+    captureSourceRef.current = { mode, preview, revision: captureSourceRef.current.revision + 1 };
+    setPreviewOnly(preview);
+    setSourceMode(mode);
+  };
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
@@ -289,7 +299,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       pose.onResults((results: any) => {
-        handlePoseResults(results);
+        if (poseDetectorRef.current === pose) handlePoseResults(results);
       });
 
       try {
@@ -352,7 +362,10 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
   // Process MediaPipe results (called when inference completes)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const handlePoseResults = (results: any) => {
-    isSendingRef.current = false;
+    const submitted = submittedSourceRef.current;
+    submittedSourceRef.current = null;
+    // A result from a previous selection must not be attributed to the new source.
+    if (!submitted || submitted.revision !== captureSourceRef.current.revision) return;
 
     if (results && results.poseLandmarks && results.poseLandmarks.length >= 33) {
       const rawLandmarks: Landmark3D[] = results.poseLandmarks;
@@ -365,6 +378,9 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
       // Check visual framing diagnostics
       const diagnostic = evaluateFramingQuality(smoothedLandmarks);
       setFramingQuality(diagnostic);
+
+      // Allow sample-video skeleton preview, but never run patient measurement trackers.
+      if (!canEmitAssessment(submitted, captureSourceRef.current)) return;
 
       // Compute and emit biomechanics metrics based on active test mode
       if (propsRef.current.testType === 'vertical_jump') {
@@ -558,7 +574,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
     const file = e.target.files?.[0];
     if (file) {
       const url = URL.createObjectURL(file);
-      setSourceMode('upload');
+      selectCaptureSource('upload', false);
       setCameraError('');
       setIsAutoSync(false);
       setPlaybackSpeed(0.5); // Default to clinical slow-mo
@@ -644,19 +660,12 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
           simPhaseRef.current = (simPhaseRef.current + 0.012) % 1.0;
           const jumpLandmarks = generateSimulatedJumpLandmarks(simPhaseRef.current);
           drawJumpSimulationOnCanvas(jumpLandmarks);
-          if (propsRef.current.onJumpProcessed) {
-            const jm = jumpTrackerRef.current.processFrame(
-              jumpLandmarks,
-              propsRef.current.runnerWeightKg,
-              propsRef.current.runnerHeightCm
-            );
-            propsRef.current.onJumpProcessed(jm);
-          }
+          // Synthetic jump is a visual preview only.
         } else {
           simPhaseRef.current = (simPhaseRef.current + 0.018 * (speedKmh / 10)) % 1.0;
           const simLandmarks = generateSimulatedRunnerLandmarks(simPhaseRef.current, speedKmh, false);
           drawSimulationOnCanvas(simLandmarks);
-          emitBiomechanicsMetrics(simLandmarks);
+          // Synthetic gait is a visual preview only.
         }
       } else if (canvas && video && video.readyState >= 2) {
         const vw = video.videoWidth || 640;
@@ -680,6 +689,11 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
           // 3. Send optimized frame buffer to MediaPipe if ready and not busy
           if (poseDetectorRef.current && poseModelStatus === 'ready' && !isSendingRef.current) {
             isSendingRef.current = true;
+            // Snapshot the source at submission, not callback time. A camera
+            // selection may temporarily display an old video before connection.
+            submittedSourceRef.current = snapshotAssessmentSource(
+              captureSourceRef.current, sourceMode, !!video.srcObject, video.currentSrc
+            );
             const t0 = performance.now();
             try {
               if (!sendCanvasRef.current) {
@@ -737,8 +751,11 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
                 }
               }
             } catch (sendErr) {
-              isSendingRef.current = false;
               console.warn('MediaPipe send error:', sendErr);
+            } finally {
+              // Keep one submission in flight until send settles, including on source switches.
+              submittedSourceRef.current = null;
+              isSendingRef.current = false;
             }
           }
         }
@@ -819,7 +836,6 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
     ctx.globalAlpha = 1.0;
 
     renderBlueSkeleton(ctx, landmarks, canvas.width, canvas.height);
-    emitBiomechanicsMetrics(landmarks);
   };
 
   // Draw simulated jump on virtual platform
@@ -847,11 +863,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
 
     renderBlueSkeleton(ctx, landmarks, canvas.width, canvas.height);
 
-    const jm = jumpTrackerRef.current.processFrame(landmarks, runnerWeightKg, runnerHeightCm);
-    latestJumpMetricsRef.current = jm;
-    if (propsRef.current.onJumpProcessed) {
-      propsRef.current.onJumpProcessed(jm);
-    }
+    // Preview must not mutate the patient jump tracker or emit measurements.
   };
 
   // 7. Render 33-Joint Glowing Blue Wireframe Skeleton
@@ -1102,7 +1114,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
 
   // Load Built-in Clinical Runner Sample Video
   const handleLoadSampleVideo = () => {
-    setSourceMode('upload');
+    selectCaptureSource('upload', true);
     setCameraError('');
     setIsAutoSync(false);
     setPlaybackSpeed(0.5); // Default 0.5x biomechanics slow-mo
@@ -1244,13 +1256,19 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
                 Retry Camera Connection
               </button>
               <button
-                onClick={() => setSourceMode('demo')}
+                onClick={() => selectCaptureSource('demo', true)}
                 className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs border border-slate-700 transition"
               >
                 Switch to Simulated Motion
               </button>
             </div>
           </div>
+        )}
+
+        {previewOnly && (
+          <p role="status" className="absolute bottom-3 left-3 right-3 z-20 rounded-lg bg-amber-950/90 p-2 text-xs text-amber-100">
+            Preview only — not recorded as patient measurements. Select live camera or your own video and start a new assessment.
+          </p>
         )}
 
         {/* Status Badges Overlay (Top Bar - Sleek & Non-Intrusive) */}
@@ -1503,7 +1521,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 w-full sm:w-auto bg-slate-950 p-1.5 rounded-xl border border-slate-800">
           <button
             onClick={() => {
-              setSourceMode('camera');
+              selectCaptureSource('camera', false);
               setCameraError('');
             }}
             className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg font-semibold transition cursor-pointer text-xs ${
@@ -1547,7 +1565,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
           </button>
 
           <button
-            onClick={() => setSourceMode('demo')}
+            onClick={() => selectCaptureSource('demo', true)}
             className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg font-semibold transition cursor-pointer text-xs ${
               sourceMode === 'demo'
                 ? 'bg-cyan-500 text-slate-950 shadow'
