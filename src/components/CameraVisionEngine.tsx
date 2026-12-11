@@ -21,6 +21,7 @@ import { JumpBiomechanicsTracker } from '../utils/jumpBiomechanics';
 import { RunningGaitKinematicsTracker } from '../utils/runningKinematicsTracker';
 import { GaitPhaseDetector } from '../utils/gaitPhaseDetector';
 import { PatientPositioningGuide } from './PatientPositioningGuide';
+import { canEmitAssessment, snapshotAssessmentSource, type CaptureSource, type SubmittedSource } from '../utils/assessmentSource';
 import {
   Camera,
   Video,
@@ -82,8 +83,8 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
   const [sourceMode, setSourceMode] = useState<'camera' | 'upload' | 'demo'>('camera');
   // Built-in sample and synthetic sources are previews, not patient measurements.
   const [previewOnly, setPreviewOnly] = useState(false);
-  const captureSourceRef = useRef<{ mode: 'camera' | 'upload' | 'demo'; preview: boolean; revision: number }>({ mode: 'camera', preview: false, revision: 0 });
-  const submittedSourceRef = useRef<{ preview: boolean; revision: number } | null>(null);
+  const captureSourceRef = useRef<CaptureSource>({ mode: 'camera', preview: false, revision: 0 });
+  const submittedSourceRef = useRef<SubmittedSource | null>(null);
   const selectCaptureSource = (mode: 'camera' | 'upload' | 'demo', preview: boolean) => {
     captureSourceRef.current = { mode, preview, revision: captureSourceRef.current.revision + 1 };
     setPreviewOnly(preview);
@@ -298,7 +299,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       pose.onResults((results: any) => {
-        handlePoseResults(results);
+        if (poseDetectorRef.current === pose) handlePoseResults(results);
       });
 
       try {
@@ -361,7 +362,6 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
   // Process MediaPipe results (called when inference completes)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const handlePoseResults = (results: any) => {
-    isSendingRef.current = false;
     const submitted = submittedSourceRef.current;
     submittedSourceRef.current = null;
     // A result from a previous selection must not be attributed to the new source.
@@ -380,7 +380,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
       setFramingQuality(diagnostic);
 
       // Allow sample-video skeleton preview, but never run patient measurement trackers.
-      if (submitted.preview || captureSourceRef.current.preview) return;
+      if (!canEmitAssessment(submitted, captureSourceRef.current)) return;
 
       // Compute and emit biomechanics metrics based on active test mode
       if (propsRef.current.testType === 'vertical_jump') {
@@ -691,12 +691,9 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
             isSendingRef.current = true;
             // Snapshot the source at submission, not callback time. A camera
             // selection may temporarily display an old video before connection.
-            const source = captureSourceRef.current;
-            submittedSourceRef.current = {
-              revision: source.revision,
-              preview: source.preview || source.mode !== sourceMode || (sourceMode === 'camera' && !video.srcObject) ||
-                (sourceMode === 'upload' && !video.currentSrc.startsWith('blob:')),
-            };
+            submittedSourceRef.current = snapshotAssessmentSource(
+              captureSourceRef.current, sourceMode, !!video.srcObject, video.currentSrc
+            );
             const t0 = performance.now();
             try {
               if (!sendCanvasRef.current) {
@@ -754,9 +751,11 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
                 }
               }
             } catch (sendErr) {
+              console.warn('MediaPipe send error:', sendErr);
+            } finally {
+              // Keep one submission in flight until send settles, including on source switches.
               submittedSourceRef.current = null;
               isSendingRef.current = false;
-              console.warn('MediaPipe send error:', sendErr);
             }
           }
         }
