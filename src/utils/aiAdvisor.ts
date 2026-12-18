@@ -8,6 +8,7 @@ import type {
   GaitKeyframeCapture,
 } from '../types/runner';
 import { hasAssessmentSamples } from './assessmentReadiness';
+import { meanFiniteMetric } from './meanFiniteMetric';
 
 /**
  * Real-Time AI Biomechanical Clinical Advisor
@@ -221,11 +222,11 @@ export function generateEvaluationReport(
   const avgPowerPerKg = Math.round((frameHistory.reduce((s, f) => s + f.powerWattsPerKg, 0) / count) * 10) / 10;
   const avgGct = Math.round(frameHistory.reduce((s, f) => s + f.groundContactTimeMs, 0) / count);
   const avgTrunkLean = Math.round((frameHistory.reduce((s, f) => s + f.angles.trunkLean, 0) / count) * 10) / 10;
-  const avgStrideLength = Math.round((frameHistory.reduce((s, f) => s + (f.strideLengthM || 1.2), 0) / count) * 100) / 100;
-  const avgRunningEconomy = Math.round((frameHistory.reduce((s, f) => s + (f.runningEconomyRatio || 6.2), 0) / count) * 10) / 10;
-  const avgLegStiffness = Math.round((frameHistory.reduce((s, f) => s + (f.legStiffnessKnM || 18.5), 0) / count) * 10) / 10;
-  const avgGRF = Math.round((frameHistory.reduce((s, f) => s + (f.groundReactionForceBw || 2.4), 0) / count) * 10) / 10;
-  const avgStrikeAngle = Math.round((frameHistory.reduce((s, f) => s + (f.footStrikeAngleDeg || 4.0), 0) / count) * 10) / 10;
+  const avgStrideLength = Math.round((meanFiniteMetric(frameHistory, f => f.strideLengthM, 'stride length')) * 100) / 100;
+  const avgRunningEconomy = Math.round((meanFiniteMetric(frameHistory, f => f.runningEconomyRatio, 'vertical displacement ratio')) * 10) / 10;
+  const avgLegStiffness = Math.round((meanFiniteMetric(frameHistory, f => f.legStiffnessKnM, 'modeled leg stiffness')) * 10) / 10;
+  const avgGRF = Math.round((meanFiniteMetric(frameHistory, f => f.groundReactionForceBw, 'modeled ground reaction force')) * 10) / 10;
+  const avgStrikeAngle = Math.round((meanFiniteMetric(frameHistory, f => f.footStrikeAngleDeg, 'foot strike angle')) * 10) / 10;
 
   const leftKneeAvg = Math.round(frameHistory.reduce((s, f) => s + f.angles.leftKnee, 0) / count);
   const rightKneeAvg = Math.round(frameHistory.reduce((s, f) => s + f.angles.rightKnee, 0) / count);
@@ -268,7 +269,7 @@ export function generateEvaluationReport(
     sprintSeconds: Math.round((sprintFrames / totalF) * 60),
   };
 
-  const avgShinAngle = Math.round((frameHistory.reduce((s, f) => s + (f.shinAngleAtTouchdownDeg || 6.2), 0) / count) * 10) / 10;
+  const avgShinAngle = Math.round((meanFiniteMetric(frameHistory, f => f.shinAngleAtTouchdownDeg, 'shin angle')) * 10) / 10;
   const targetCadence = Math.round(avgCadence * 1.06);
 
   const clinicalDptNotes = {
