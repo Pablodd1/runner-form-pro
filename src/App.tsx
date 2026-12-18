@@ -128,17 +128,25 @@ export const App: React.FC = () => {
       return;
     }
     // Generate final evaluation summary
-    const finalReport = generateEvaluationReport(
-      profile,
-      frameHistoryRef.current,
-      allAlertsRef.current,
-      snapshotRef.current,
-      currentTestType,
-      jumpHistoryRef.current,
-      keyframesRef.current
-    );
-    setSummary(finalReport);
-    setCurrentStep('summary');
+    try {
+      const finalReport = generateEvaluationReport(
+        profile,
+        frameHistoryRef.current,
+        allAlertsRef.current,
+        snapshotRef.current,
+        currentTestType,
+        jumpHistoryRef.current,
+        keyframesRef.current
+      );
+      setSummary(finalReport);
+      setCurrentStep('summary');
+    } catch (error: unknown) {
+      setSummary(null);
+      setEvaluationError(error instanceof Error && error.message.startsWith('Report unavailable:')
+        ? error.message
+        : 'Report unavailable: assessment data could not be processed. Repeat the test.');
+      setTimerResetKey((key) => key + 1);
+    }
   };
 
   const handleCancelEvaluation = () => {
