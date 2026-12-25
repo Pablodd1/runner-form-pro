@@ -16,3 +16,6 @@ Source: https://chatgpt.com/space/page_ec939a56bbec8191a27f807e30629bd8 (SL-026,
 
 ## Verified in this dispatch
 At 80a23718f0205becdf7197e2febbb96d53e1f2ea, all 27 standalone tests (7 readiness + 11 aggregate + 9 upload clock) passed on Node 24.24.0 using exact source and test files retrieved from GitHub. GitHub reports Vercel status success; no pull_request Actions workflow runs returned. Full checkout failed TLS certificate verification; no full lint/browser/human tests independently run in this dispatch. This assignment is not a claim that new implementation is complete.
+
+## Full checkout verification update
+Recovered certificate-verified Git access using the workspace trusted CA. Full checkout at f84954799c1a92441e45467ce49372a7840d2950: all 38 unit tests passed, npm ci and TypeScript/Vite build passed. Lint initially failed on two false-positive generated MediaPipe WASM glue functions misclassified as React hooks. The lint config now excludes only the vendored public/mediapipe directory; first-party source lint rules remain unchanged. App warnings and bundle size remain follow-up items. Browser and real-camera/human validation not performed; no deployment or merge.
