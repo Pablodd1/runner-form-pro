@@ -22,6 +22,7 @@ import { RunningGaitKinematicsTracker } from '../utils/runningKinematicsTracker'
 import { GaitPhaseDetector } from '../utils/gaitPhaseDetector';
 import { PatientPositioningGuide } from './PatientPositioningGuide';
 import { canEmitAssessment, snapshotAssessmentSource, type CaptureSource, type SubmittedSource } from '../utils/assessmentSource';
+import { acceptUploadClock, type UploadClockSample } from '../utils/uploadClock';
 import {
   Camera,
   Video,
@@ -84,7 +85,8 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
   // Built-in sample and synthetic sources are previews, not patient measurements.
   const [previewOnly, setPreviewOnly] = useState(false);
   const captureSourceRef = useRef<CaptureSource>({ mode: 'camera', preview: false, revision: 0 });
-  const submittedSourceRef = useRef<SubmittedSource | null>(null);
+  const submittedSourceRef = useRef<(SubmittedSource & { mediaTimeMs: number }) | null>(null);
+  const lastUploadClockRef = useRef<UploadClockSample | null>(null);
   const selectCaptureSource = (mode: 'camera' | 'upload' | 'demo', preview: boolean) => {
     captureSourceRef.current = { mode, preview, revision: captureSourceRef.current.revision + 1 };
     setPreviewOnly(preview);
@@ -216,6 +218,11 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
       }
     }
     if (!wasEvaluatingRef.current && isEvaluationActive) {
+      // Invalidate preview inference and reset running history at the assessment boundary.
+      captureSourceRef.current = { ...captureSourceRef.current, revision: captureSourceRef.current.revision + 1 };
+      lastUploadClockRef.current = null;
+      gaitTrackerRef.current.reset();
+      oneEuroFilterRef.current.reset();
       gaitPhaseDetectorRef.current.reset();
     }
     wasEvaluatingRef.current = isEvaluationActive;
@@ -369,6 +376,15 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
 
     if (results && results.poseLandmarks && results.poseLandmarks.length >= 33) {
       const rawLandmarks: Landmark3D[] = results.poseLandmarks;
+
+      // Imported-video assessments must not count repeated or backward media-clock samples.
+      // This uses currentTime sampled at submission, not decoded-frame PTS.
+      if (propsRef.current.isEvaluationActive && captureSourceRef.current.mode === 'upload' &&
+          canEmitAssessment(submitted, captureSourceRef.current)) {
+        const candidate = { revision: submitted.revision, mediaTimeMs: submitted.mediaTimeMs };
+        if (!acceptUploadClock(lastUploadClockRef.current, candidate)) return;
+        lastUploadClockRef.current = candidate;
+      }
 
       // Apply 1-Euro adaptive temporal smoothing to remove camera jitter
       const smoothedLandmarks = oneEuroFilterRef.current.filter(rawLandmarks, performance.now());
@@ -691,9 +707,10 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
             isSendingRef.current = true;
             // Snapshot the source at submission, not callback time. A camera
             // selection may temporarily display an old video before connection.
-            submittedSourceRef.current = snapshotAssessmentSource(
-              captureSourceRef.current, sourceMode, !!video.srcObject, video.currentSrc
-            );
+            submittedSourceRef.current = {
+              ...snapshotAssessmentSource(captureSourceRef.current, sourceMode, !!video.srcObject, video.currentSrc),
+              mediaTimeMs: video.currentTime * 1000,
+            };
             const t0 = performance.now();
             try {
               if (!sendCanvasRef.current) {
