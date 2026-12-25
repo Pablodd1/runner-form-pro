@@ -53,6 +53,8 @@ export interface PowerBreakdown {
 
 export interface BiomechanicsFrameMetrics {
   timestamp: number;
+  sourceTimeMs?: number;
+  sourceRevision?: number;
   cadenceSpm: number;
   verticalOscillationCm: number;
   powerWatts: number;

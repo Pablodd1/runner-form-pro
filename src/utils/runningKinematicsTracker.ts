@@ -1,5 +1,5 @@
-import type { Landmark3D, FootStrikeType, PowerBreakdown } from '../types/runner';
-import { POSE_LANDMARKS, estimateScaleFactor, calculateFootStrikeAngle, extractJointAngles, calculateRunningPower, calculateLegStiffness, estimateGroundReactionForce } from './biomechanics';
+import type { Landmark3D, FootStrikeType, PowerBreakdown, JointAngles } from '../types/runner';
+import { POSE_LANDMARKS, estimateScaleFactor, calculateFootStrikeAngle, calculateRunningPower, calculateLegStiffness, estimateGroundReactionForce } from './biomechanics';
 
 export type GaitPaceCategory = 'recovery' | 'aerobic_jog' | 'tempo' | 'fast_run' | 'sprint';
 
@@ -49,9 +49,9 @@ export class RunningGaitKinematicsTracker {
   private lastStepTimeMs: number = 0;
   private recentStepIntervalsMs: number[] = [];
   private lastDetectedLeg: 'left' | 'right' | null = null;
-  private smoothedCadenceSpm: number = 164;
-  private smoothedSpeedKmh: number = 10.0;
-  private smoothedVertOscCm: number = 7.0;
+  private smoothedCadenceSpm: number = NaN;
+  private smoothedSpeedKmh: number = NaN;
+  private smoothedVertOscCm: number = NaN;
 
   // Pace time breakdown (in seconds)
   public paceAccumulator = {
@@ -67,9 +67,9 @@ export class RunningGaitKinematicsTracker {
     this.lastStepTimeMs = 0;
     this.recentStepIntervalsMs = [];
     this.lastDetectedLeg = null;
-    this.smoothedCadenceSpm = 164;
-    this.smoothedSpeedKmh = 10.0;
-    this.smoothedVertOscCm = 7.0;
+    this.smoothedCadenceSpm = NaN;
+    this.smoothedSpeedKmh = NaN;
+    this.smoothedVertOscCm = NaN;
     this.paceAccumulator = {
       recoverySeconds: 0,
       jogSeconds: 0,
@@ -87,11 +87,13 @@ export class RunningGaitKinematicsTracker {
     runnerWeightKg: number,
     runnerHeightCm: number,
     configuredTargetSpeedKmh: number,
-    mode: 'treadmill' | 'street' | 'track'
+    mode: 'treadmill' | 'street' | 'track',
+    now: number,
+    angles: JointAngles
   ): DynamicGaitFrameResult {
-    const now = performance.now();
+    const prior = this.history.at(-1)?.timeMs;
+    if (prior !== undefined && (now <= prior || now - prior > 500)) this.reset();
     const scaleFactor = estimateScaleFactor(landmarks, runnerHeightCm);
-    const angles = extractJointAngles(landmarks);
 
     const lHip = landmarks[POSE_LANDMARKS.LEFT_HIP];
     const rHip = landmarks[POSE_LANDMARKS.RIGHT_HIP];
@@ -127,9 +129,8 @@ export class RunningGaitKinematicsTracker {
     this.detectStep(now);
 
     // 2. Measure Real-Time Vertical Oscillation from CoM trajectory
-    let vertOscCm = this.calculateRealtimeVerticalOscillation(scaleFactor);
-    if (vertOscCm < 3.0 || isNaN(vertOscCm)) vertOscCm = 6.8;
-    this.smoothedVertOscCm = this.smoothedVertOscCm * 0.9 + vertOscCm * 0.1;
+    const vertOscCm = this.calculateRealtimeVerticalOscillation(scaleFactor, now);
+    if (Number.isFinite(vertOscCm)) this.smoothedVertOscCm = Number.isFinite(this.smoothedVertOscCm) ? this.smoothedVertOscCm * 0.9 + vertOscCm * 0.1 : vertOscCm;
 
     // 3. Peak Knee Flexion during swing phase (hallmark of sprinting vs jogging)
     const maxKneeFlexion = Math.max(angles.leftKnee, angles.rightKnee);
@@ -147,7 +148,7 @@ export class RunningGaitKinematicsTracker {
       mode
     );
 
-    this.smoothedSpeedKmh = this.smoothedSpeedKmh * 0.85 + dynamicSpeedKmh * 0.15;
+    if (Number.isFinite(dynamicSpeedKmh)) this.smoothedSpeedKmh = Number.isFinite(this.smoothedSpeedKmh) ? this.smoothedSpeedKmh * 0.85 + dynamicSpeedKmh * 0.15 : dynamicSpeedKmh;
     const currentSpeed = Math.round(this.smoothedSpeedKmh * 10) / 10;
     const currentCadence = Math.round(this.smoothedCadenceSpm);
     const currentVertOsc = Math.round(this.smoothedVertOscCm * 10) / 10;
@@ -270,7 +271,7 @@ export class RunningGaitKinematicsTracker {
         const instantaneousCadence = (60 * 1000) / medianIntervalMs;
 
         // Smooth cadence
-        this.smoothedCadenceSpm = this.smoothedCadenceSpm * 0.7 + instantaneousCadence * 0.3;
+        if (this.recentStepIntervalsMs.length >= 2) this.smoothedCadenceSpm = Number.isFinite(this.smoothedCadenceSpm) ? this.smoothedCadenceSpm * 0.7 + instantaneousCadence * 0.3 : instantaneousCadence;
       }
     }
 
@@ -281,14 +282,14 @@ export class RunningGaitKinematicsTracker {
   /**
    * Real-time vertical oscillation amplitude from recent CoM history
    */
-  private calculateRealtimeVerticalOscillation(scaleFactor: number): number {
-    if (this.history.length < 15) return 7.0;
+  private calculateRealtimeVerticalOscillation(scaleFactor: number, now: number): number {
+    if (this.history.length < 15) return NaN;
 
     let minY = Infinity;
     let maxY = -Infinity;
 
     // Inspect last 1.2 seconds of frames
-    const recentCutoff = performance.now() - 1200;
+    const recentCutoff = now - 1200;
     for (const frame of this.history) {
       if (frame.timeMs >= recentCutoff) {
         if (frame.comY < minY) minY = frame.comY;
@@ -296,7 +297,7 @@ export class RunningGaitKinematicsTracker {
       }
     }
 
-    if (minY === Infinity || maxY === -Infinity) return 7.0;
+    if (minY === Infinity || maxY === -Infinity) return NaN;
     const amplitudeNorm = maxY - minY;
     return amplitudeNorm * scaleFactor;
   }

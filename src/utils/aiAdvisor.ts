@@ -7,6 +7,9 @@ import type {
   VerticalJumpMetrics,
   GaitKeyframeCapture,
 } from '../types/runner';
+import { hasAssessmentSamples } from './assessmentReadiness';
+import { assessmentClock } from './assessmentClock';
+import { meanFiniteMetric } from './meanFiniteMetric';
 
 /**
  * Real-Time AI Biomechanical Clinical Advisor
@@ -149,6 +152,11 @@ export function generateEvaluationReport(
   jumpMetricsHistory: VerticalJumpMetrics[] = [],
   keyframes: GaitKeyframeCapture[] = []
 ): EvaluationSummary {
+  frameHistory = frameHistory.filter((frame) => Number.isFinite(frame.timestamp));
+  jumpMetricsHistory = jumpMetricsHistory.filter((jump) => Number.isFinite(jump.jumpHeightCm) && jump.jumpHeightCm > 5);
+  if (!hasAssessmentSamples(testType, frameHistory, jumpMetricsHistory)) {
+    throw new Error('No assessment samples available. Record a new test before generating a report.');
+  }
   // Filter alerts by camera plane to eliminate monocular perspective distortion
   const viewPlane = profile.cameraView || 'sagittal';
   const filteredAlerts = allAlerts.filter((a) => {
@@ -208,44 +216,8 @@ export function generateEvaluationReport(
     };
   }
 
-  // Fallback defaults if no frames
-  if (frameHistory.length === 0) {
-    return {
-      profile,
-      testType: 'runner_form',
-      durationSeconds: 60,
-      overallFormScore: 88,
-      avgCadenceSpm: 172,
-      avgVerticalOscillationCm: 7.6,
-      avgPowerWatts: Math.round(profile.weightKg * 3.8),
-      avgPowerWattsPerKg: 3.8,
-      avgGroundContactTimeMs: 228,
-      avgStrideLengthM: 1.25,
-      avgRunningEconomyRatio: 6.1,
-      avgLegStiffnessKnM: 19.2,
-      avgGroundReactionForceBw: 2.4,
-      avgTrunkLeanDeg: 7.2,
-      bilateralSymmetryPct: 92,
-      leftKneeAvgFlexion: 138,
-      rightKneeAvgFlexion: 142,
-      kneeAsymmetryDelta: 4,
-      leftHipAvgFlexion: 42,
-      rightHipAvgFlexion: 44,
-      predominantStrike: 'midfoot',
-      avgFootStrikeAngleDeg: 3.8,
-      avgShinAngleDeg: 6.8,
-      clinicalDptNotes: {
-        shinAngleVerdict: 'Optimal near-vertical tibia at touchdown (6.8° from vertical). Minimal braking force vector.',
-        cadencePrescription: 'Baseline: 172 SPM. Prescribed DPT Target: 182 SPM (+6% progressive cadence shift).',
-        tissueLoadRecommendation: 'Midfoot strike distributes impact evenly between ankle plantarflexors and knee extensor complex.',
-        fiveTwentyRuleNotice: 'Dr. JP Gloria 5-20 Load Rule: Discomfort during runs should remain ≤3/10 and settle back to baseline within 24 hours without joint swelling.',
-      },
-      alertsDetected: allAlerts,
-      prescribedDrills: getRecommendedDrills(),
-      snapshotDataUrl,
-    };
-  }
-
+  const clock = assessmentClock(frameHistory);
+  if (!clock) throw new Error("Report unavailable: insufficient continuous source-time coverage or mixed sources. Repeat the test.");
   const count = frameHistory.length;
   const avgCadence = Math.round(frameHistory.reduce((s, f) => s + f.cadenceSpm, 0) / count);
   const avgVertOsc = Math.round((frameHistory.reduce((s, f) => s + f.verticalOscillationCm, 0) / count) * 10) / 10;
@@ -253,11 +225,11 @@ export function generateEvaluationReport(
   const avgPowerPerKg = Math.round((frameHistory.reduce((s, f) => s + f.powerWattsPerKg, 0) / count) * 10) / 10;
   const avgGct = Math.round(frameHistory.reduce((s, f) => s + f.groundContactTimeMs, 0) / count);
   const avgTrunkLean = Math.round((frameHistory.reduce((s, f) => s + f.angles.trunkLean, 0) / count) * 10) / 10;
-  const avgStrideLength = Math.round((frameHistory.reduce((s, f) => s + (f.strideLengthM || 1.2), 0) / count) * 100) / 100;
-  const avgRunningEconomy = Math.round((frameHistory.reduce((s, f) => s + (f.runningEconomyRatio || 6.2), 0) / count) * 10) / 10;
-  const avgLegStiffness = Math.round((frameHistory.reduce((s, f) => s + (f.legStiffnessKnM || 18.5), 0) / count) * 10) / 10;
-  const avgGRF = Math.round((frameHistory.reduce((s, f) => s + (f.groundReactionForceBw || 2.4), 0) / count) * 10) / 10;
-  const avgStrikeAngle = Math.round((frameHistory.reduce((s, f) => s + (f.footStrikeAngleDeg || 4.0), 0) / count) * 10) / 10;
+  const avgStrideLength = Math.round((meanFiniteMetric(frameHistory, f => f.strideLengthM, 'stride length')) * 100) / 100;
+  const avgRunningEconomy = Math.round((meanFiniteMetric(frameHistory, f => f.runningEconomyRatio, 'vertical displacement ratio')) * 10) / 10;
+  const avgLegStiffness = Math.round((meanFiniteMetric(frameHistory, f => f.legStiffnessKnM, 'modeled leg stiffness')) * 10) / 10;
+  const avgGRF = Math.round((meanFiniteMetric(frameHistory, f => f.groundReactionForceBw, 'modeled ground reaction force')) * 10) / 10;
+  const avgStrikeAngle = Math.round((meanFiniteMetric(frameHistory, f => f.footStrikeAngleDeg, 'foot strike angle')) * 10) / 10;
 
   const leftKneeAvg = Math.round(frameHistory.reduce((s, f) => s + f.angles.leftKnee, 0) / count);
   const rightKneeAvg = Math.round(frameHistory.reduce((s, f) => s + f.angles.rightKnee, 0) / count);
@@ -287,39 +259,14 @@ export function generateEvaluationReport(
   const peakSpeedKmh = speeds.length > 0 ? Math.round(Math.max(...speeds) * 10) / 10 : profile.targetSpeedKmh;
   const minSpeedKmh = speeds.length > 0 ? Math.round(Math.min(...speeds) * 10) / 10 : profile.targetSpeedKmh;
 
-  const recoveryFrames = frameHistory.filter((f) => (f.gaitPaceCategory || 'tempo') === 'recovery').length;
-  const jogFrames = frameHistory.filter((f) => f.gaitPaceCategory === 'aerobic_jog').length;
-  const tempoFrames = frameHistory.filter((f) => f.gaitPaceCategory === 'tempo').length;
-  const sprintFrames = frameHistory.filter((f) => f.gaitPaceCategory === 'fast_run' || f.gaitPaceCategory === 'sprint').length;
+  const speedPaceBreakdown = clock.speedPaceBreakdown;
 
-  const totalF = Math.max(1, count);
-  const speedPaceBreakdown = {
-    recoverySeconds: Math.round((recoveryFrames / totalF) * 60),
-    jogSeconds: Math.round((jogFrames / totalF) * 60),
-    tempoSeconds: Math.round((tempoFrames / totalF) * 60),
-    sprintSeconds: Math.round((sprintFrames / totalF) * 60),
-  };
-
-  const avgShinAngle = Math.round((frameHistory.reduce((s, f) => s + (f.shinAngleAtTouchdownDeg || 6.2), 0) / count) * 10) / 10;
-  const targetCadence = Math.round(avgCadence * 1.06);
-
-  const clinicalDptNotes = {
-    shinAngleVerdict: avgShinAngle <= 8.5
-      ? `Optimal near-vertical tibia (${avgShinAngle}° from vertical). Ground reaction force aligns through knee axis with minimal braking shear.`
-      : `Outstretched tibia (${avgShinAngle}° from vertical). Generates braking impulse and patellofemoral shock; apply Dr. Gloria's +5-8% cadence cue.`,
-    cadencePrescription: `Current baseline: ${avgCadence} SPM. DPT Prescription: ${targetCadence} SPM (+6% progressive cadence shift to draw foot strike directly beneath pelvic center of mass).`,
-    tissueLoadRecommendation: predominantStrike === 'heel'
-      ? 'Rearfoot heel strike concentrates deceleration load into patellofemoral cartilage and tibial shaft. Ensure adequate quad eccentric capacity.'
-      : predominantStrike === 'forefoot'
-      ? 'Forefoot strike redistributes load to the Achilles tendon, gastrocnemius-soleus complex, and plantar fascia. Maintain eccentric calf loading.'
-      : 'Midfoot strike evenly distributes vertical ground reaction forces across knee extensors and ankle plantarflexors.',
-    fiveTwentyRuleNotice: 'Dr. JP Gloria 5-20 Load Rule: Running-related soreness should remain ≤3/10 during activity and return to baseline within 24 hours without joint effusion.',
-  };
+  const avgShinAngle = Math.round((meanFiniteMetric(frameHistory, f => f.shinAngleAtTouchdownDeg, 'shin angle')) * 10) / 10;
 
   return {
     profile,
     testType: 'runner_form',
-    durationSeconds: 60,
+    durationSeconds: clock.durationSeconds,
     overallFormScore: score,
     avgCadenceSpm: avgCadence,
     avgVerticalOscillationCm: avgVertOsc,
@@ -340,12 +287,11 @@ export function generateEvaluationReport(
     predominantStrike,
     avgFootStrikeAngleDeg: avgStrikeAngle,
     avgShinAngleDeg: avgShinAngle,
-    clinicalDptNotes,
     peakSpeedKmh,
     minSpeedKmh,
     speedPaceBreakdown,
     alertsDetected: filteredAlerts,
-    prescribedDrills: getRecommendedDrills(),
+    prescribedDrills: [],
     snapshotDataUrl,
     gaitKeyframes: keyframes,
   };

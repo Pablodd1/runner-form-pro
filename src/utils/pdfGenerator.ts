@@ -1,3 +1,4 @@
+import { reportValue } from './reportValue';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { EvaluationSummary } from '../types/runner';
@@ -136,7 +137,7 @@ export function exportEvaluationPDF(summary: EvaluationSummary) {
   doc.setTextColor(51, 65, 85);
   const ratingText = isJumpTest
     ? `Peak Power: ${summary.jumpSummary?.bestSayersPowerWatts || summary.avgPowerWatts} Watts | Power-to-Weight: ${summary.jumpSummary?.bestPowerWattsPerKg || summary.avgPowerWattsPerKg} W/kg`
-    : `Running Economy: ${summary.avgRunningEconomyRatio || 6.1}% Energy Waste | Leg Spring Stiffness: ${summary.avgLegStiffnessKnM || 18.5} kN/m`;
+    : `Vertical displacement ratio: ${reportValue(summary.avgRunningEconomyRatio)}% projected ratio | Leg Spring Stiffness: ${reportValue(summary.avgLegStiffnessKnM)} kN/m`;
   doc.text(ratingText, 20, currentY + 14.5);
 
   currentY += 26;
@@ -157,7 +158,7 @@ export function exportEvaluationPDF(summary: EvaluationSummary) {
       ['Relative Specific Power', `${js.bestPowerWattsPerKg} W/kg`, 'Normalized explosive power (> 50 W/kg = collegiate/pro)'],
       ['Airborne Flight Time', `${js.bestFlightTimeMs} ms`, 'Feet-free parabolic trajectory duration'],
       ['Takeoff Velocity (v0)', `${js.takeoffVelocityMs.toFixed(2)} m/s`, 'v0 = sqrt(2·g·h) instant velocity at liftoff'],
-      ['Reactive Strength Index (RSI)', `${js.reactiveStrengthIndex > 0 ? js.reactiveStrengthIndex.toFixed(2) : '1.42'}`, 'Flight time / Contact amortization ratio'],
+      ['Reactive Strength Index (RSI)', `${reportValue(js.reactiveStrengthIndex)}`, 'Flight time / Contact amortization ratio'],
     ];
 
     autoTable(doc, {
@@ -184,19 +185,19 @@ export function exportEvaluationPDF(summary: EvaluationSummary) {
       ['Cadence (Step Frequency)', `${summary.avgCadenceSpm} SPM`, '165 - 180 SPM', summary.avgCadenceSpm >= 165 ? 'Optimal' : 'Low'],
       ['Vertical Oscillation (Bounce)', `${summary.avgVerticalOscillationCm} cm`, '6.0 - 8.5 cm', summary.avgVerticalOscillationCm <= 8.5 ? 'Optimal' : 'Energy leak'],
       ['Mechanical Running Power', `${summary.avgPowerWatts} W (${summary.avgPowerWattsPerKg} W/kg)`, '3.2 - 4.5 W/kg', 'Normative'],
-      ['Running Economy (Energy Waste)', `${summary.avgRunningEconomyRatio || 6.2}%`, '< 7.0%', (summary.avgRunningEconomyRatio || 6.2) <= 7.0 ? 'Efficient' : 'High Bounce'],
-      ['Leg Spring Stiffness (K_leg)', `${summary.avgLegStiffnessKnM || 18.5} kN/m`, '16 - 26 kN/m', 'Spring-Mass Elastic'],
-      ['Peak Ground Reaction Force', `${summary.avgGroundReactionForceBw || 2.4}x BW`, '2.2 - 2.8x BW', 'Normal Impact'],
+      ['Running Economy (Energy Waste)', `${reportValue(summary.avgRunningEconomyRatio)}%`, '< 7.0%', 'Unvalidated proxy'],
+      ['Leg Spring Stiffness (K_leg)', `${reportValue(summary.avgLegStiffnessKnM)} kN/m`, '16 - 26 kN/m', 'Spring-Mass Elastic'],
+      ['Peak Ground Reaction Force', `${reportValue(summary.avgGroundReactionForceBw)}x BW`, '2.2 - 2.8x BW', 'Normal Impact'],
       ['Ground Contact Time (GCT)', `${summary.avgGroundContactTimeMs} ms`, '190 - 240 ms', summary.avgGroundContactTimeMs <= 245 ? 'Elastic / Fast' : 'Prolonged'],
-      ['Touchdown Shin Angle (Tibia Tilt)', `${summary.avgShinAngleDeg ?? 6.5}° from vertical`, '< 8.0° (Dr. JP Gloria DPT)', (summary.avgShinAngleDeg ?? 6.5) <= 8.5 ? 'Minimal Braking' : 'Tibial Shock Alert'],
+      ['Touchdown Shin Angle (Tibia Tilt)', `${reportValue(summary.avgShinAngleDeg)}° from vertical`, '< 8.0° (Dr. JP Gloria DPT)', 'Projected estimate'],
       ['Trunk Forward Lean', `${summary.avgTrunkLeanDeg}°`, '5.0° - 10.0°', 'Balanced'],
-      ['Foot Strike Angle (FSA)', `${summary.avgFootStrikeAngleDeg || 4.2}° (${summary.predominantStrike.toUpperCase()})`, 'Midfoot strike', 'Low Impact'],
+      ['Foot Strike Angle (FSA)', `${reportValue(summary.avgFootStrikeAngleDeg)}° (${summary.predominantStrike.toUpperCase()})`, 'Midfoot strike', 'Low Impact'],
       ['Bilateral Symmetry Index', `${summary.bilateralSymmetryPct}%`, '> 90%', summary.bilateralSymmetryPct >= 90 ? 'Symmetrical' : 'Asymmetry Alert'],
     ];
 
     autoTable(doc, {
       startY: currentY,
-      head: [['Biomechanical Parameter', 'Measured Value', 'Reference Target', 'Diagnostic Status']],
+      head: [['Biomechanical Parameter', 'Estimated value', 'Legacy reference', 'Descriptive only']],
       body: metricsTableData,
       theme: 'striped',
       headStyles: { fillColor: darkNavy, fontSize: 8 },
