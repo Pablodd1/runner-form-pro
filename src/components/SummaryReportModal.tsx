@@ -1,3 +1,4 @@
+import { reportValue } from '../utils/reportValue';
 import React, { useState, useEffect } from 'react';
 import type { EvaluationSummary } from '../types/runner';
 import { exportEvaluationPDF } from '../utils/pdfGenerator';
@@ -47,7 +48,7 @@ export const SummaryReportModal: React.FC<SummaryReportModalProps> = ({ summary,
         <div>
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold bg-cyan-950 text-cyan-300 border border-cyan-800 mb-2">
             <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400" />
-            {isJump ? 'Explosive Vertical Jump Assessment Completed' : '1-Minute Clinical Evaluation Completed'}
+            {isJump ? 'Explosive Vertical Jump Assessment Completed' : 'Running video evaluation completed'}
           </div>
           <h2 className="text-2xl sm:text-3xl font-black text-white">
             {isJump ? 'Explosive Power & Vertical Jump Report' : 'Biomechanical Gait Analysis Report'}
@@ -55,7 +56,7 @@ export const SummaryReportModal: React.FC<SummaryReportModalProps> = ({ summary,
           <p className="text-xs sm:text-sm text-slate-400">
             {isJump
               ? 'Ballistic Center of Mass kinematics, Sayers/Harman mechanical power equations, and flight kinetics.'
-              : 'Comprehensive joint kinematics, bilateral lower extremity symmetry, and running economy analysis.'}
+              : 'Projected 2D angles and modeled gait estimates; not independently validated clinical measurements.'}
           </p>
         </div>
 
@@ -66,7 +67,7 @@ export const SummaryReportModal: React.FC<SummaryReportModalProps> = ({ summary,
             className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-black text-sm shadow-xl shadow-cyan-500/25 transition active:scale-95 cursor-pointer"
           >
             <FileDown className="w-4 h-4" />
-            Print / Save Clinical PDF
+            Print / Save Report PDF
           </button>
 
           <button
@@ -202,7 +203,7 @@ export const SummaryReportModal: React.FC<SummaryReportModalProps> = ({ summary,
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
             <div className="flex items-center gap-1.5 text-xs text-slate-400 mb-1">
               <Zap className="w-3.5 h-3.5 text-amber-400" />
-              Running Power
+              Modeled Running Power
             </div>
             <div className="text-xl font-bold font-mono text-amber-300">{summary.avgPowerWatts} <span className="text-xs font-normal text-slate-400">W</span></div>
           </div>
@@ -210,9 +211,9 @@ export const SummaryReportModal: React.FC<SummaryReportModalProps> = ({ summary,
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
             <div className="flex items-center gap-1.5 text-xs text-slate-400 mb-1">
               <Percent className="w-3.5 h-3.5 text-emerald-400" />
-              Energy Waste
+              Vertical displacement ratio
             </div>
-            <div className="text-xl font-bold font-mono text-emerald-300">{summary.avgRunningEconomyRatio || 6.2}%</div>
+            <div className="text-xl font-bold font-mono text-emerald-300">{reportValue(summary.avgRunningEconomyRatio)}%</div>
           </div>
 
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
@@ -220,7 +221,7 @@ export const SummaryReportModal: React.FC<SummaryReportModalProps> = ({ summary,
               <Activity className="w-3.5 h-3.5 text-cyan-400" />
               Leg Stiffness
             </div>
-            <div className="text-xl font-bold font-mono text-cyan-300">{summary.avgLegStiffnessKnM || 18.5} <span className="text-xs font-normal text-slate-400">kN/m</span></div>
+            <div className="text-xl font-bold font-mono text-cyan-300">{reportValue(summary.avgLegStiffnessKnM)} <span className="text-xs font-normal text-slate-400">kN/m</span></div>
           </div>
 
           <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3">
@@ -236,7 +237,7 @@ export const SummaryReportModal: React.FC<SummaryReportModalProps> = ({ summary,
               <Compass className="w-3.5 h-3.5 text-amber-400" />
               Touchdown Shin
             </div>
-            <div className="text-xl font-bold font-mono text-amber-300">{summary.avgShinAngleDeg ?? 6.5}° <span className="text-xs font-normal text-slate-400">tilt</span></div>
+            <div className="text-xl font-bold font-mono text-amber-300">{reportValue(summary.avgShinAngleDeg)}° <span className="text-xs font-normal text-slate-400">tilt</span></div>
           </div>
         </div>
       )}

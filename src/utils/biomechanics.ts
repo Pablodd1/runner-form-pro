@@ -1,3 +1,4 @@
+import { projectedIncludedAngle } from './projectedGeometry';
 import type { Landmark3D, JointAngles, FootStrikeType, PowerBreakdown } from '../types/runner';
 
 // MediaPipe Pose Landmark Indices (33 Keypoints)
@@ -190,7 +191,7 @@ export function estimateScaleFactor(landmarks: Landmark3D[], runnerHeightCm: num
 /**
  * Classifies joint angles from a 33-landmark pose array.
  */
-export function extractJointAngles(landmarks: Landmark3D[]): JointAngles {
+export function extractJointAngles(landmarks: Landmark3D[], width: number, height: number): JointAngles {
   const lShoulder = landmarks[POSE_LANDMARKS.LEFT_SHOULDER];
   const rShoulder = landmarks[POSE_LANDMARKS.RIGHT_SHOULDER];
   const lElbow = landmarks[POSE_LANDMARKS.LEFT_ELBOW];
@@ -206,21 +207,24 @@ export function extractJointAngles(landmarks: Landmark3D[]): JointAngles {
   const lToe = landmarks[POSE_LANDMARKS.LEFT_FOOT_INDEX];
   const rToe = landmarks[POSE_LANDMARKS.RIGHT_FOOT_INDEX];
 
-  // Knee Flexion: Hip - Knee - Ankle
-  const leftKnee = calculateAngle3D(lHip, lKnee, lAnkle);
-  const rightKnee = calculateAngle3D(rHip, rKnee, rAnkle);
+  const included = (a: Landmark3D, b: Landmark3D, c: Landmark3D) => projectedIncludedAngle(a,b,c,width,height) ?? NaN;
+  const pixel = (p: Landmark3D): Landmark3D => ({ ...p, x: p.x * width / height });
+
+  // Knee included angle: Hip - Knee - Ankle
+  const leftKnee = included(lHip, lKnee, lAnkle);
+  const rightKnee = included(rHip, rKnee, rAnkle);
 
   // Hip Flexion: Shoulder - Hip - Knee
-  const leftHipAngle = calculateAngle3D(lShoulder, lHip, lKnee);
-  const rightHipAngle = calculateAngle3D(rShoulder, rHip, rKnee);
+  const leftHipAngle = included(lShoulder, lHip, lKnee);
+  const rightHipAngle = included(rShoulder, rHip, rKnee);
 
   // Ankle Angle: Knee - Ankle - Toe
-  const leftAnkleAngle = calculateAngle3D(lKnee, lAnkle, lToe);
-  const rightAnkleAngle = calculateAngle3D(rKnee, rAnkle, rToe);
+  const leftAnkleAngle = included(lKnee, lAnkle, lToe);
+  const rightAnkleAngle = included(rKnee, rAnkle, rToe);
 
   // Arm Swing: Shoulder - Elbow - Wrist
-  const leftArmSwing = calculateAngle3D(lShoulder, lElbow, lWrist);
-  const rightArmSwing = calculateAngle3D(rShoulder, rElbow, rWrist);
+  const leftArmSwing = included(lShoulder, lElbow, lWrist);
+  const rightArmSwing = included(rShoulder, rElbow, rWrist);
 
   // Midpoints for trunk
   const midShoulder: Landmark3D = {
@@ -234,12 +238,12 @@ export function extractJointAngles(landmarks: Landmark3D[]): JointAngles {
     z: (lHip.z + rHip.z) / 2,
   };
 
-  const trunkLean = calculateTrunkLean(midShoulder, midHip);
-  const pelvicTilt = calculatePelvicTilt(lHip, rHip);
+  const trunkLean = calculateTrunkLean(pixel(midShoulder), pixel(midHip));
+  const pelvicTilt = calculatePelvicTilt(pixel(lHip), pixel(rHip));
   const leftKneeValgus = calculateKneeValgus(lHip, lKnee, lAnkle);
   const rightKneeValgus = calculateKneeValgus(rHip, rKnee, rAnkle);
-  const leftShinAngle = calculateShinAngle(lKnee, lAnkle);
-  const rightShinAngle = calculateShinAngle(rKnee, rAnkle);
+  const leftShinAngle = calculateShinAngle(pixel(lKnee), pixel(lAnkle));
+  const rightShinAngle = calculateShinAngle(pixel(rKnee), pixel(rAnkle));
 
   return {
     leftKnee,

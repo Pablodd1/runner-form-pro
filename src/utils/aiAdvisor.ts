@@ -8,6 +8,7 @@ import type {
   GaitKeyframeCapture,
 } from '../types/runner';
 import { hasAssessmentSamples } from './assessmentReadiness';
+import { assessmentClock } from './assessmentClock';
 import { meanFiniteMetric } from './meanFiniteMetric';
 
 /**
@@ -215,6 +216,8 @@ export function generateEvaluationReport(
     };
   }
 
+  const clock = assessmentClock(frameHistory);
+  if (!clock) throw new Error("Report unavailable: insufficient continuous source-time coverage or mixed sources. Repeat the test.");
   const count = frameHistory.length;
   const avgCadence = Math.round(frameHistory.reduce((s, f) => s + f.cadenceSpm, 0) / count);
   const avgVertOsc = Math.round((frameHistory.reduce((s, f) => s + f.verticalOscillationCm, 0) / count) * 10) / 10;
@@ -256,39 +259,14 @@ export function generateEvaluationReport(
   const peakSpeedKmh = speeds.length > 0 ? Math.round(Math.max(...speeds) * 10) / 10 : profile.targetSpeedKmh;
   const minSpeedKmh = speeds.length > 0 ? Math.round(Math.min(...speeds) * 10) / 10 : profile.targetSpeedKmh;
 
-  const recoveryFrames = frameHistory.filter((f) => (f.gaitPaceCategory || 'tempo') === 'recovery').length;
-  const jogFrames = frameHistory.filter((f) => f.gaitPaceCategory === 'aerobic_jog').length;
-  const tempoFrames = frameHistory.filter((f) => f.gaitPaceCategory === 'tempo').length;
-  const sprintFrames = frameHistory.filter((f) => f.gaitPaceCategory === 'fast_run' || f.gaitPaceCategory === 'sprint').length;
-
-  const totalF = Math.max(1, count);
-  const speedPaceBreakdown = {
-    recoverySeconds: Math.round((recoveryFrames / totalF) * 60),
-    jogSeconds: Math.round((jogFrames / totalF) * 60),
-    tempoSeconds: Math.round((tempoFrames / totalF) * 60),
-    sprintSeconds: Math.round((sprintFrames / totalF) * 60),
-  };
+  const speedPaceBreakdown = clock.speedPaceBreakdown;
 
   const avgShinAngle = Math.round((meanFiniteMetric(frameHistory, f => f.shinAngleAtTouchdownDeg, 'shin angle')) * 10) / 10;
-  const targetCadence = Math.round(avgCadence * 1.06);
-
-  const clinicalDptNotes = {
-    shinAngleVerdict: avgShinAngle <= 8.5
-      ? `Optimal near-vertical tibia (${avgShinAngle}° from vertical). Ground reaction force aligns through knee axis with minimal braking shear.`
-      : `Outstretched tibia (${avgShinAngle}° from vertical). Generates braking impulse and patellofemoral shock; apply Dr. Gloria's +5-8% cadence cue.`,
-    cadencePrescription: `Current baseline: ${avgCadence} SPM. DPT Prescription: ${targetCadence} SPM (+6% progressive cadence shift to draw foot strike directly beneath pelvic center of mass).`,
-    tissueLoadRecommendation: predominantStrike === 'heel'
-      ? 'Rearfoot heel strike concentrates deceleration load into patellofemoral cartilage and tibial shaft. Ensure adequate quad eccentric capacity.'
-      : predominantStrike === 'forefoot'
-      ? 'Forefoot strike redistributes load to the Achilles tendon, gastrocnemius-soleus complex, and plantar fascia. Maintain eccentric calf loading.'
-      : 'Midfoot strike evenly distributes vertical ground reaction forces across knee extensors and ankle plantarflexors.',
-    fiveTwentyRuleNotice: 'Dr. JP Gloria 5-20 Load Rule: Running-related soreness should remain ≤3/10 during activity and return to baseline within 24 hours without joint effusion.',
-  };
 
   return {
     profile,
     testType: 'runner_form',
-    durationSeconds: 60,
+    durationSeconds: clock.durationSeconds,
     overallFormScore: score,
     avgCadenceSpm: avgCadence,
     avgVerticalOscillationCm: avgVertOsc,
@@ -309,12 +287,11 @@ export function generateEvaluationReport(
     predominantStrike,
     avgFootStrikeAngleDeg: avgStrikeAngle,
     avgShinAngleDeg: avgShinAngle,
-    clinicalDptNotes,
     peakSpeedKmh,
     minSpeedKmh,
     speedPaceBreakdown,
     alertsDetected: filteredAlerts,
-    prescribedDrills: getRecommendedDrills(),
+    prescribedDrills: [],
     snapshotDataUrl,
     gaitKeyframes: keyframes,
   };

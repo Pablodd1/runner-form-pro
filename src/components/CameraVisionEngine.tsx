@@ -22,6 +22,7 @@ import { RunningGaitKinematicsTracker } from '../utils/runningKinematicsTracker'
 import { GaitPhaseDetector } from '../utils/gaitPhaseDetector';
 import { PatientPositioningGuide } from './PatientPositioningGuide';
 import { canEmitAssessment, snapshotAssessmentSource, type CaptureSource, type SubmittedSource } from '../utils/assessmentSource';
+import { validImagePoint } from '../utils/projectedGeometry';
 import { acceptUploadClock, type UploadClockSample } from '../utils/uploadClock';
 import {
   Camera,
@@ -85,8 +86,23 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
   // Built-in sample and synthetic sources are previews, not patient measurements.
   const [previewOnly, setPreviewOnly] = useState(false);
   const captureSourceRef = useRef<CaptureSource>({ mode: 'camera', preview: false, revision: 0 });
-  const submittedSourceRef = useRef<(SubmittedSource & { mediaTimeMs: number }) | null>(null);
+  const submittedSourceRef = useRef<(SubmittedSource & { mediaTimeMs: number; width: number; height: number; presentedFrame: number | null }) | null>(null);
   const lastUploadClockRef = useRef<UploadClockSample | null>(null);
+  const presentedRef = useRef<{ revision: number; mediaTimeMs: number; presentedFrame: number } | null>(null);
+  const lastSubmittedFrameRef = useRef<{revision: number; frame: number} | null>(null);
+  // Browser presentation timestamps, not wall-clock or render-loop ticks.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || typeof video.requestVideoFrameCallback !== 'function') return;
+    let id = 0, active = true;
+    const frame = (_now: number, metadata: VideoFrameCallbackMetadata) => {
+      if (!active) return;
+      presentedRef.current = { revision: captureSourceRef.current.revision, mediaTimeMs: metadata.mediaTime * 1000, presentedFrame: metadata.presentedFrames };
+      id = video.requestVideoFrameCallback(frame);
+    };
+    id = video.requestVideoFrameCallback(frame);
+    return () => { active = false; video.cancelVideoFrameCallback(id); presentedRef.current = null; };
+  }, [sourceMode]);
   const selectCaptureSource = (mode: 'camera' | 'upload' | 'demo', preview: boolean) => {
     captureSourceRef.current = { mode, preview, revision: captureSourceRef.current.revision + 1 };
     setPreviewOnly(preview);
@@ -221,6 +237,8 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
       // Invalidate preview inference and reset running history at the assessment boundary.
       captureSourceRef.current = { ...captureSourceRef.current, revision: captureSourceRef.current.revision + 1 };
       lastUploadClockRef.current = null;
+      lastSubmittedFrameRef.current = null;
+      presentedRef.current = null;
       gaitTrackerRef.current.reset();
       oneEuroFilterRef.current.reset();
       gaitPhaseDetectorRef.current.reset();
@@ -240,6 +258,10 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
   useEffect(() => {
     if (isEvaluationActive && sourceMode === 'upload' && videoRef.current) {
       const v = videoRef.current;
+      if (typeof v.requestVideoFrameCallback !== 'function') {
+        setCameraError('This browser cannot verify uploaded frame timestamps. Use another browser or live capture.');
+        return;
+      }
       v.muted = true;
       v.defaultMuted = true;
       v.playsInline = true;
@@ -387,7 +409,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
       }
 
       // Apply 1-Euro adaptive temporal smoothing to remove camera jitter
-      const smoothedLandmarks = oneEuroFilterRef.current.filter(rawLandmarks, performance.now());
+      const smoothedLandmarks = oneEuroFilterRef.current.filter(rawLandmarks, submitted.mediaTimeMs);
       lastLandmarksRef.current = smoothedLandmarks;
       setIsDetecting(true);
 
@@ -410,7 +432,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
           propsRef.current.onJumpProcessed(jm);
         }
       } else {
-        emitBiomechanicsMetrics(smoothedLandmarks);
+        emitBiomechanicsMetrics(smoothedLandmarks, submitted.mediaTimeMs, submitted.width, submitted.height, submitted.revision);
       }
     } else {
       lastLandmarksRef.current = null;
@@ -424,23 +446,33 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
   };
 
   // Compute frame biomechanics and notify parent
-  const emitBiomechanicsMetrics = (landmarks: Landmark3D[]) => {
+  const emitBiomechanicsMetrics = (landmarks: Landmark3D[], mediaTimeMs: number, width: number, height: number, sourceRevision: number) => {
     const props = propsRef.current;
-    const angles = extractJointAngles(landmarks);
+    // This legacy all-numeric report cannot represent partially missing metrics.
+    // Fail closed instead of substituting zero/default geometry.
+    const required = [0,11,12,13,14,15,16,23,24,25,26,27,28,29,30,31,32];
+    if (!required.every(i => validImagePoint(landmarks[i]))) return;
+    const angles = extractJointAngles(landmarks, width, height);
+    if (!Object.values(angles).every(Number.isFinite)) return;
 
     const dynamicGait = gaitTrackerRef.current.processFrame(
       landmarks,
       props.runnerWeightKg,
       props.runnerHeightCm,
       props.speedKmh,
-      'treadmill'
+      'treadmill',
+      mediaTimeMs,
+      angles
     );
 
+    if (![dynamicGait.cadenceSpm, dynamicGait.verticalOscillationCm, dynamicGait.instantaneousSpeedKmh].every(Number.isFinite)) return;
     setLivePaceCategory(dynamicGait.gaitPaceCategory);
     setLiveDynamicSpeed(dynamicGait.instantaneousSpeedKmh);
 
     const metrics: BiomechanicsFrameMetrics = {
       timestamp: Date.now(),
+      sourceTimeMs: mediaTimeMs,
+      sourceRevision,
       cadenceSpm: dynamicGait.cadenceSpm,
       verticalOscillationCm: dynamicGait.verticalOscillationCm,
       powerWatts: dynamicGait.powerWatts,
@@ -703,14 +735,22 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
           }
 
           // 3. Send optimized frame buffer to MediaPipe if ready and not busy
-          if (poseDetectorRef.current && poseModelStatus === 'ready' && !isSendingRef.current) {
+          const presented = presentedRef.current;
+          const requirePresented = sourceMode === 'upload' && propsRef.current.isEvaluationActive;
+          const freshPresented = presented && presented.revision === captureSourceRef.current.revision &&
+            (!lastSubmittedFrameRef.current || lastSubmittedFrameRef.current.revision !== presented.revision || lastSubmittedFrameRef.current.frame < presented.presentedFrame);
+          if (poseDetectorRef.current && poseModelStatus === 'ready' && !isSendingRef.current &&
+              (!requirePresented || (freshPresented && !video.seeking))) {
             isSendingRef.current = true;
             // Snapshot the source at submission, not callback time. A camera
             // selection may temporarily display an old video before connection.
             submittedSourceRef.current = {
               ...snapshotAssessmentSource(captureSourceRef.current, sourceMode, !!video.srcObject, video.currentSrc),
-              mediaTimeMs: video.currentTime * 1000,
+              mediaTimeMs: requirePresented && presented ? presented.mediaTimeMs : performance.now(),
+              width: vw, height: vh,
+              presentedFrame: requirePresented && presented ? presented.presentedFrame : null,
             };
+            if (requirePresented && presented) lastSubmittedFrameRef.current = {revision: presented.revision, frame: presented.presentedFrame};
             const t0 = performance.now();
             try {
               if (!sendCanvasRef.current) {
@@ -1217,11 +1257,11 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
           ref={videoRef}
           playsInline
           muted
-          loop
+          loop={!isEvaluationActive}
           autoPlay
           className="absolute top-0 left-0 w-px h-px opacity-0 pointer-events-none -z-50"
           onEnded={() => {
-            if (videoRef.current) {
+            if (videoRef.current && !propsRef.current.isEvaluationActive) {
               videoRef.current.currentTime = 0;
               videoRef.current.play().catch(() => {});
               setIsVideoPlaying(true);
@@ -1273,7 +1313,8 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
                 Retry Camera Connection
               </button>
               <button
-                onClick={() => selectCaptureSource('demo', true)}
+                disabled={isEvaluationActive}
+            onClick={() => selectCaptureSource('demo', true)}
                 className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs border border-slate-700 transition"
               >
                 Switch to Simulated Motion
@@ -1406,6 +1447,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
               min="0"
               max="100"
               step="0.1"
+              disabled={isEvaluationActive}
               value={videoProgress}
               onChange={(e) => {
                 const targetPercent = Number(e.target.value);
@@ -1461,6 +1503,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
 
               {/* Step Back 1 Frame */}
               <button
+                disabled={isEvaluationActive}
                 onClick={() => handleStepFrame(-1)}
                 className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
                 title="Step Backward 1 Frame (-33ms)"
@@ -1470,6 +1513,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
 
               {/* Step Forward 1 Frame */}
               <button
+                disabled={isEvaluationActive}
                 onClick={() => handleStepFrame(1)}
                 className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
                 title="Step Forward 1 Frame (+33ms)"
@@ -1537,6 +1581,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
         {/* Source Mode Toggle */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 w-full sm:w-auto bg-slate-950 p-1.5 rounded-xl border border-slate-800">
           <button
+            disabled={isEvaluationActive}
             onClick={() => {
               selectCaptureSource('camera', false);
               setCameraError('');
@@ -1563,12 +1608,14 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
             <input
               type="file"
               accept="video/*"
+              disabled={isEvaluationActive}
               className="hidden"
               onChange={handleFileUpload}
             />
           </label>
 
           <button
+            disabled={isEvaluationActive}
             onClick={handleLoadSampleVideo}
             className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg font-semibold transition cursor-pointer text-xs ${
               sourceMode === 'upload' && videoRef.current?.src?.includes('sample_runner.mp4')
@@ -1582,6 +1629,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
           </button>
 
           <button
+            disabled={isEvaluationActive}
             onClick={() => selectCaptureSource('demo', true)}
             className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg font-semibold transition cursor-pointer text-xs ${
               sourceMode === 'demo'
