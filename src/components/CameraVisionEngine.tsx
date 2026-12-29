@@ -1,3 +1,4 @@
+import { advance, colors, drawPaths, excursion, type Paths } from '../utils/stridePaths';
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import type {
   Landmark3D,
@@ -141,6 +142,16 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
 
   // Track if pose is actively detecting
   const [isDetecting, setIsDetecting] = useState<boolean>(false);
+  const paths = useRef<Paths>([[], []]);
+  const pendingFrame = useRef<number | null>(null);
+  const [showPaths, setShowPaths] = useState(true);
+  const [preview, setPreview] = useState<Paths>([[], []]);
+  const resetPaths = () => {
+    paths.current = [[], []];
+    pendingFrame.current = null;
+    setPreview(paths.current);
+  };
+  useEffect(resetPaths, [sourceMode, selectedDeviceId, facingMode, cameraView, testType, showPaths]);
   const lastLandmarksRef = useRef<Landmark3D[] | null>(null);
   const isSendingRef = useRef<boolean>(false);
   const isStartingCameraRef = useRef<boolean>(false);
@@ -353,6 +364,13 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const handlePoseResults = (results: any) => {
     isSendingRef.current = false;
+
+    const time = pendingFrame.current;
+    pendingFrame.current = null;
+    if (time !== null && propsRef.current.testType === 'runner_form') {
+      paths.current = advance(paths.current, results?.poseLandmarks ?? [], time);
+      setPreview(paths.current);
+    }
 
     if (results && results.poseLandmarks && results.poseLandmarks.length >= 33) {
       const rawLandmarks: Landmark3D[] = results.poseLandmarks;
@@ -677,6 +695,10 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
             renderBlueSkeleton(ctx, lastLandmarksRef.current, canvas.width, canvas.height);
           }
 
+          if (showPaths && testType === 'runner_form') {
+            drawPaths(ctx, paths.current, video.currentTime * 1000);
+          }
+
           // 3. Send optimized frame buffer to MediaPipe if ready and not busy
           if (poseDetectorRef.current && poseModelStatus === 'ready' && !isSendingRef.current) {
             isSendingRef.current = true;
@@ -694,6 +716,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
                 sendCanvas.width = targetW;
                 sendCanvas.height = targetH;
               }
+              pendingFrame.current = showPaths ? video.currentTime * 1000 : null;
               const sendCtx = sendCanvas.getContext('2d');
               if (sendCtx) {
                 sendCtx.drawImage(video, 0, 0, targetW, targetH);
@@ -783,7 +806,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
         cancelAnimationFrame(animationFrameIdRef.current);
       }
     };
-  }, [sourceMode, poseModelStatus, speedKmh, cameraError, testType, hardwareProfile, activeModelComplexity, isAutoSync]);
+  }, [showPaths, sourceMode, poseModelStatus, speedKmh, cameraError, testType, hardwareProfile, activeModelComplexity, isAutoSync]);
 
   // Draw simulated runner on virtual grid
   const drawSimulationOnCanvas = (landmarks: Landmark3D[]) => {
@@ -1191,6 +1214,8 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
           loop
           autoPlay
           className="absolute top-0 left-0 w-px h-px opacity-0 pointer-events-none -z-50"
+          onSeeking={resetPaths}
+          onEmptied={resetPaths}
           onEnded={() => {
             if (videoRef.current) {
               videoRef.current.currentTime = 0;
@@ -1199,6 +1224,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
             }
           }}
           onLoadedMetadata={() => {
+            resetPaths();
             if (videoRef.current) {
               videoRef.current.playbackRate = isAutoSync ? 0.5 : playbackSpeed;
               setVideoTimeDisplay({
@@ -1357,7 +1383,33 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
         )}
       </div>
 
-      {/* Video Scrubber & Biomechanics Playback Controls (Dedicated Console Bar Directly BELOW Canvas - ZERO Overlap on Runner) */}
+      {testType === 'runner_form' && sourceMode !== 'demo' && (
+        <section className="rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs text-slate-300">
+          <div className="flex items-center justify-between">
+            <strong className="text-white">Stride paths · last 2 s</strong>
+            <button type="button" aria-pressed={showPaths} onClick={() => setShowPaths(v => !v)}
+              className="rounded-lg bg-slate-800 px-3 py-2">{showPaths ? 'Hide paths' : 'Show paths'}</button>
+          </div>
+          {showPaths && <>
+            <table className="w-full text-right tabular-nums my-2">
+              <caption className="text-left pb-2">Vertical range (% of frame height)</caption>
+              <thead><tr><th className="text-left">Side</th><th>Knee</th><th>Heel</th><th>Toe</th></tr></thead>
+              <tbody>{preview.map((history, side) => (
+                <tr key={side} style={{color: colors[side]}}>
+                  <th className="text-left py-1">{side ? 'Right' : 'Left'}</th>
+                  {(['knee','heel','toe'] as const).map(key => {
+                    const value = excursion(history, key);
+                    return <td key={key}>{value === null ? '—' : value.toFixed(1) + '%'}</td>;
+                  })}
+                </tr>
+              ))}</tbody>
+            </table>
+            <p>Solid toe and knee paths · dashed heel path. Use a fixed side view. A dash means insufficient tracking.</p>
+            <p>Ranges show peak-to-peak movement in the image. They do not measure stride length or body bounce.</p>
+          </>}
+        </section>
+      )}
+
       {sourceMode === 'upload' && videoRef.current && (
         <div className="bg-slate-900/95 border border-slate-800 rounded-2xl p-3 shadow-xl flex flex-col gap-2.5">
           {/* Top row: Scrubber and Timecodes */}
