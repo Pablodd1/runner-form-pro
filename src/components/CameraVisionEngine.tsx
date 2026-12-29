@@ -1,3 +1,4 @@
+import { StrideCalibration } from './StrideCalibration';
 import { advance, colors, drawPaths, excursion, type Paths } from '../utils/stridePaths';
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import type {
@@ -144,9 +145,27 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
   const [isDetecting, setIsDetecting] = useState<boolean>(false);
   const paths = useRef<Paths>([[], []]);
   const pendingFrame = useRef<number | null>(null);
+  const presented = useRef<number | null>(null);
+  const submitted = useRef<number | null>(null);
+  const lastPoseTime = useRef<number | null>(null);
+  const [clipId, setClipId] = useState(0);
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video?.requestVideoFrameCallback) return;
+    let id = 0;
+    const stamp: VideoFrameRequestCallback = (_, frame) => {
+      presented.current = frame.mediaTime * 1000;
+      id = video.requestVideoFrameCallback(stamp);
+    };
+    id = video.requestVideoFrameCallback(stamp);
+    return () => video.cancelVideoFrameCallback(id);
+  }, []);
   const [showPaths, setShowPaths] = useState(true);
   const [preview, setPreview] = useState<Paths>([[], []]);
   const resetPaths = () => {
+    presented.current = submitted.current = lastPoseTime.current = null;
+    lastLandmarksRef.current = null;
+    oneEuroFilterRef.current.reset();
     paths.current = [[], []];
     pendingFrame.current = null;
     setPreview(paths.current);
@@ -264,12 +283,15 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
   }, [refreshDevices]);
 
   // 2. Initialize MediaPipe Pose detector with target complexity
+  const detectorGeneration = useRef(0);
   const initDetector = useCallback(async (complexity: 0 | 1 | 2) => {
+    const generation = ++detectorGeneration.current;
     setPoseModelStatus('loading-scripts');
     setPoseModelError('');
 
     try {
       const loaded = await loadMediaPipeScripts();
+      if (generation !== detectorGeneration.current) return;
       if (!loaded) {
         setPoseModelStatus('error');
         setPoseModelError('Failed to load MediaPipe Pose engine.');
@@ -300,13 +322,13 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       pose.onResults((results: any) => {
-        handlePoseResults(results);
+        if (generation === detectorGeneration.current) handlePoseResults(results);
       });
 
-      try {
-        await pose.initialize();
-      } catch {
-        console.warn('pose.initialize() completed or skipped');
+      await pose.initialize();
+      if (generation !== detectorGeneration.current) {
+        await pose.close();
+        return;
       }
 
       if (poseDetectorRef.current) {
@@ -319,6 +341,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
       oneEuroFilterRef.current.reset();
       console.log(`✅ MediaPipe Pose model initialized [Complexity: ${complexity}]`);
     } catch (e) {
+      if (generation !== detectorGeneration.current) return;
       console.error('Error initializing MediaPipe Pose:', e);
       setPoseModelStatus('error');
       setPoseModelError(e instanceof Error ? e.message : 'Unknown error initializing pose model');
@@ -332,6 +355,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
     initDetector(initialComplexity);
 
     return () => {
+      detectorGeneration.current++;
       if (poseDetectorRef.current) {
         try { poseDetectorRef.current.close(); } catch { /* ignore */ }
         poseDetectorRef.current = null;
@@ -363,11 +387,11 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
   // Process MediaPipe results (called when inference completes)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const handlePoseResults = (results: any) => {
-    isSendingRef.current = false;
-
     const time = pendingFrame.current;
     pendingFrame.current = null;
-    if (time !== null && propsRef.current.testType === 'runner_form') {
+    if (time === null) return; // invalidated during inference
+    lastPoseTime.current = time;
+    if (propsRef.current.testType === 'runner_form') {
       paths.current = advance(paths.current, results?.poseLandmarks ?? [], time);
       setPreview(paths.current);
     }
@@ -578,7 +602,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
       const url = URL.createObjectURL(file);
       setSourceMode('upload');
       setCameraError('');
-      setIsAutoSync(false);
+      setIsAutoSync(true);
       setPlaybackSpeed(0.5); // Default to clinical slow-mo
       if (videoRef.current) {
         const v = videoRef.current;
@@ -643,7 +667,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
   useEffect(() => {
     let active = true;
 
-    const renderLoop = async () => {
+    const renderLoop = () => {
       if (!active) return;
 
       const now = performance.now();
@@ -690,84 +714,93 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
           // 1. Draw camera video frame to canvas
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
+          const frameTime = presented.current ?? (typeof video.requestVideoFrameCallback === 'function'
+            ? null : video.currentTime * 1000);
+          const age = frameTime === null || lastPoseTime.current === null
+            ? Infinity : frameTime - lastPoseTime.current;
           // 2. Over video, draw active 33-joint blue skeleton
-          if (lastLandmarksRef.current && lastLandmarksRef.current.length >= 33) {
+          if (age >= 0 && age <= 150 && lastLandmarksRef.current && lastLandmarksRef.current.length >= 33) {
             renderBlueSkeleton(ctx, lastLandmarksRef.current, canvas.width, canvas.height);
           }
 
-          if (showPaths && testType === 'runner_form') {
-            drawPaths(ctx, paths.current, video.currentTime * 1000);
+          if (frameTime !== null && showPaths && testType === 'runner_form') {
+            drawPaths(ctx, paths.current, frameTime);
           }
 
           // 3. Send optimized frame buffer to MediaPipe if ready and not busy
-          if (poseDetectorRef.current && poseModelStatus === 'ready' && !isSendingRef.current) {
-            isSendingRef.current = true;
-            const t0 = performance.now();
-            try {
-              if (!sendCanvasRef.current) {
-                sendCanvasRef.current = document.createElement('canvas');
-              }
-              const sendCanvas = sendCanvasRef.current;
-              // High-speed offscreen hardware scaling: downscale to 640px buffer
-              // GPU-composited drawImage reduces pixel payload by 85%, cutting latency from 45ms to 12ms
-              const targetW = 640;
-              const targetH = Math.round(640 * (vh / (vw || 1))) || 360;
-              if (sendCanvas.width !== targetW || sendCanvas.height !== targetH) {
-                sendCanvas.width = targetW;
-                sendCanvas.height = targetH;
-              }
-              pendingFrame.current = showPaths ? video.currentTime * 1000 : null;
-              const sendCtx = sendCanvas.getContext('2d');
-              if (sendCtx) {
-                sendCtx.drawImage(video, 0, 0, targetW, targetH);
-                await poseDetectorRef.current.send({ image: sendCanvas });
-              } else {
-                await poseDetectorRef.current.send({ image: video });
-              }
-
-              const latency = Math.round(performance.now() - t0);
-              setInferenceLatencyMs(latency);
-
-              // Auto-sync dynamic playback rate adaptation for video files:
-              // Keeps video frame presentation exactly synchronized with AI inference capability
-              if (sourceMode === 'upload' && isAutoSync && video && !video.paused) {
-                const safeLatency = Math.max(15, latency);
-                // 30 FPS video = 33.3ms per frame. Target playback rate = 33.3 / safeLatency
-                const optimalRate = Math.min(1.0, Math.max(0.25, Math.round((33.3 / safeLatency) * 20) / 20));
-                if (Math.abs(video.playbackRate - optimalRate) >= 0.05) {
-                  video.playbackRate = optimalRate;
-                  setPlaybackSpeed(optimalRate);
+          if (frameTime !== null && frameTime !== submitted.current && !video.seeking &&
+              poseDetectorRef.current && poseModelStatus === 'ready' && !isSendingRef.current) {
+            submitted.current = pendingFrame.current = frameTime;
+            const detector = poseDetectorRef.current;
+            // Keep playback independent of inference. Never queue a second GPU job.
+            void (async () => {
+              isSendingRef.current = true;
+              const t0 = performance.now();
+              try {
+                if (!sendCanvasRef.current) {
+                  sendCanvasRef.current = document.createElement('canvas');
                 }
-              }
-
-              // Auto-Adaptive Hardware Scaling logic
-              if (hardwareProfile === 'auto') {
-                const history = latencyHistoryRef.current;
-                history.push(latency);
-                if (history.length > 25) history.shift();
-
-                const avgLat = history.reduce((a, b) => a + b, 0) / history.length;
-                if (avgLat > 42 && activeModelComplexity > 0) {
-                  // Device is dropping frames on heavy/full model -> auto-scale to Lite
-                  poseDetectorRef.current.setOptions({ modelComplexity: 0 });
-                  setActiveModelComplexity(0);
-                  console.log('⚡ Auto-Adaptive: Scaled to Lite model (low latency)');
-                } else if (avgLat < 14 && activeModelComplexity === 0 && history.length >= 25) {
-                  // Device has excess GPU/CPU power -> auto-scale to Full
-                  poseDetectorRef.current.setOptions({ modelComplexity: 1 });
-                  setActiveModelComplexity(1);
-                  console.log('💎 Auto-Adaptive: Scaled to Full model (standard)');
+                const sendCanvas = sendCanvasRef.current;
+                // High-speed offscreen hardware scaling: downscale to 640px buffer
+                const targetW = Math.min(vw, 640);
+                const targetH = Math.round(targetW * (vh / (vw || 1))) || 360;
+                if (sendCanvas.width !== targetW || sendCanvas.height !== targetH) {
+                  sendCanvas.width = targetW;
+                  sendCanvas.height = targetH;
                 }
+
+                const sendCtx = sendCanvas.getContext('2d');
+                if (sendCtx) {
+                  sendCtx.drawImage(video, 0, 0, targetW, targetH);
+                  await detector.send({ image: sendCanvas });
+                } else {
+                  await detector.send({ image: video });
+                }
+
+                if (!active) return;
+                const latency = Math.round(performance.now() - t0);
+                setInferenceLatencyMs(latency);
+
+                // Auto-sync dynamic playback rate adaptation for video files:
+                if (sourceMode === 'upload' && isAutoSync && video && !video.paused) {
+                  // Include rendering overhead and avoid changing speed on every sample.
+                  const optimalRate = Math.max(0.125, Math.min(1, Math.floor(8 * 40 / Math.max(1, latency + 15)) / 8));
+                  if (video.playbackRate > optimalRate || video.playbackRate + .125 < optimalRate) {
+                    video.playbackRate = optimalRate;
+                    setPlaybackSpeed(optimalRate);
+                  }
+                }
+
+                // Auto-Adaptive Hardware Scaling logic
+                if (hardwareProfile === 'auto') {
+                  const history = latencyHistoryRef.current;
+                  history.push(latency);
+                  if (history.length > 25) history.shift();
+
+                  const avgLat = history.reduce((a, b) => a + b, 0) / history.length;
+                  if (avgLat > 42 && activeModelComplexity > 0) {
+                    // Device is dropping frames on heavy/full model -> auto-scale to Lite
+                    poseDetectorRef.current.setOptions({ modelComplexity: 0 });
+                    setActiveModelComplexity(0);
+                    console.log('⚡ Auto-Adaptive: Scaled to Lite model (low latency)');
+                  } else if (avgLat < 14 && activeModelComplexity === 0 && history.length >= 25) {
+                    // Device has excess GPU/CPU power -> auto-scale to Full
+                    poseDetectorRef.current.setOptions({ modelComplexity: 1 });
+                    setActiveModelComplexity(1);
+                    console.log('💎 Auto-Adaptive: Scaled to Full model (standard)');
+                  }
+                }
+              } catch (sendErr) {
+                pendingFrame.current = null;
+                console.warn('MediaPipe send error:', sendErr);
+              } finally {
+                isSendingRef.current = false;
               }
-            } catch (sendErr) {
-              isSendingRef.current = false;
-              console.warn('MediaPipe send error:', sendErr);
-            }
+            })();
           }
         }
 
         if (sourceMode === 'upload' && video.duration) {
-          setVideoProgress((video.currentTime / video.duration) * 100);
           // Continuous seamless loop so live evaluation never freezes when video reaches the end
           if (video.currentTime >= video.duration - 0.08 && isVideoPlaying) {
             video.currentTime = 0;
@@ -795,7 +828,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
         }
       }
 
-      animationFrameIdRef.current = requestAnimationFrame(renderLoop);
+      if (active) animationFrameIdRef.current = requestAnimationFrame(renderLoop);
     };
 
     animationFrameIdRef.current = requestAnimationFrame(renderLoop);
@@ -1215,6 +1248,8 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
           autoPlay
           className="absolute top-0 left-0 w-px h-px opacity-0 pointer-events-none -z-50"
           onSeeking={resetPaths}
+          onPause={() => setIsVideoPlaying(false)}
+          onPlay={() => setIsVideoPlaying(true)}
           onEmptied={resetPaths}
           onEnded={() => {
             if (videoRef.current) {
@@ -1224,6 +1259,7 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
             }
           }}
           onLoadedMetadata={() => {
+            setClipId(id => id + 1);
             resetPaths();
             if (videoRef.current) {
               videoRef.current.playbackRate = isAutoSync ? 0.5 : playbackSpeed;
@@ -1404,12 +1440,15 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
                 </tr>
               ))}</tbody>
             </table>
-            <p>Solid toe and knee paths · dashed heel path. Use a fixed side view. A dash means insufficient tracking.</p>
+            <p>Solid toe and knee paths · dashed heel path. Use a fixed side view. A dash means insufficient tracking. Keep both shoes visible. For slow devices try Auto-Sync on uploads.</p>
             <p>Ranges show peak-to-peak movement in the image. They do not measure stride length or body bounce.</p>
           </>}
         </section>
       )}
 
+      {sourceMode === 'upload' && testType === 'runner_form' && (
+        <StrideCalibration key={clipId} video={videoRef.current} />
+      )}
       {sourceMode === 'upload' && videoRef.current && (
         <div className="bg-slate-900/95 border border-slate-800 rounded-2xl p-3 shadow-xl flex flex-col gap-2.5">
           {/* Top row: Scrubber and Timecodes */}
