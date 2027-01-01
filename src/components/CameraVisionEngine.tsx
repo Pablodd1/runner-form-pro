@@ -1,5 +1,5 @@
 import { StrideCalibration } from './StrideCalibration';
-import { advance, colors, drawPaths, excursion, type Paths } from '../utils/stridePaths';
+import { advance, colors, drawPaths, excursion, expirePaths, type Paths } from '../utils/stridePaths';
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import type {
   Landmark3D,
@@ -724,6 +724,11 @@ export const CameraVisionEngine: React.FC<CameraVisionEngineProps> = ({
           }
 
           if (frameTime !== null && showPaths && testType === 'runner_form') {
+            const freshPaths = expirePaths(paths.current, frameTime);
+            if (freshPaths !== paths.current) {
+              paths.current = freshPaths;
+              setPreview(freshPaths);
+            }
             drawPaths(ctx, paths.current, frameTime);
           }
 

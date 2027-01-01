@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { advance, drawPaths, excursion } from '../src/utils/stridePaths.ts'
+import { advance, drawPaths, excursion, expirePaths } from '../src/utils/stridePaths.ts'
 
 function frame(i) {
   return Array.from({length:33}, (_, j) => ({
@@ -43,4 +43,30 @@ test('draws three paths and one leg per side, suppresses stale overlays', () => 
   assert.equal(strokes,8)
   drawPaths(ctx,paths,3200)
   assert.equal(strokes,8)
+})
+
+test('numeric preview expires independently per side on advancing media time', () => {
+  const mixed = [paths[0], paths[1].slice(0, -3)]
+  const fresh = expirePaths(mixed, 3040)
+  assert.equal(fresh[0], paths[0])
+  assert.equal(excursion(fresh[1], 'toe'), null)
+  assert.equal(expirePaths(fresh, 3040), fresh)
+  assert.equal(expirePaths(paths, 3150), paths)
+  for (const time of [3151, 2999, NaN, Infinity]) {
+    const expired = expirePaths(paths, time)
+    assert.deepEqual(expired, [[], []])
+    assert.equal(excursion(expired[0], 'toe'), null)
+    assert.equal(expirePaths(expired, time), expired)
+  }
+  const empty = expirePaths(paths, 3151)
+  assert.equal(advance(empty, frame(0), 3190)[0].length, 1)
+})
+test('invalid confidence cannot sustain a visible trail', () => {
+  for (const visibility of [Infinity, NaN, 1.01, undefined]) {
+    const points = frame(0)
+    points[29].visibility = visibility
+    const [left, right] = advance(paths, points, 3040)
+    assert.equal(left.length, 0)
+    assert.equal(right.length, 51)
+  }
 })
