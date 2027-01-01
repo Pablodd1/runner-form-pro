@@ -8,7 +8,7 @@ export const colors = ['#22d3ee', '#ffae43']
 export function advance(paths: Paths, points: Point[], time: number): Paths {
   return paths.map((history, side) => {
     const leg = [23,25,27,29,31].map(i => points[i + side])
-    if (!Number.isFinite(time) || !leg.every(p => p && (p.visibility ?? 0) >= 0.6 &&
+    if (!Number.isFinite(time) || !leg.every(p => p && Number.isFinite(p.visibility) && (p.visibility ?? 0) >= 0.6 && (p.visibility ?? 0) <= 1 &&
       p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1)) return []
     const [hip,knee,ankle,heel,toe] = leg
     const last = history.at(-1)
@@ -18,6 +18,16 @@ export function advance(paths: Paths, points: Point[], time: number): Paths {
     next.push({time,hip,knee,ankle,heel,toe})
     return next
   }) as Paths
+}
+
+// Share the drawing freshness gate with the numeric preview; never carry an old range forward.
+export function expirePaths(paths: Paths, now: number): Paths {
+  const next = paths.map(history => {
+    const last = history.at(-1)
+    return last && (!Number.isFinite(now) || now < last.time || now - last.time > 150)
+      ? [] : history
+  }) as Paths
+  return next[0] === paths[0] && next[1] === paths[1] ? paths : next
 }
 
 export function excursion(history: Sample[], key: 'knee'|'heel'|'toe') {
@@ -32,7 +42,7 @@ export function drawPaths(ctx: CanvasRenderingContext2D, paths: Paths, now: numb
   ctx.lineJoin = ctx.lineCap = 'round'
   paths.forEach((history, side) => {
     const last = history.at(-1)
-    if (!last || now < last.time || now - last.time > 150) return
+    if (!last || !Number.isFinite(now) || now < last.time || now - last.time > 150) return
     ctx.strokeStyle = colors[side]
     function line(points: Point[], weight: number, alpha: number) {
       ctx.globalAlpha = alpha
